@@ -37,21 +37,24 @@ const SESSION_COOKIE = 'dsh=browser-session';
 const denyUnless = (cookie) => (req) => (req.headers.cookie === cookie ? undefined : 401);
 
 /** Minimal ctx: enough for apply() to mount its route without a real harness. */
-function makeCtx({ fence } = {}) {
+function makeCtx({ fence, connection: explicit } = {}) {
   const routes = [];
+  const injected = [];
+  const connectionFor = () => explicit ?? (fence ? { requestRejection: fence } : undefined);
   const ctx = {
     logger: { info() {}, warn() {}, error() {} },
     tools: { guard: () => () => {}, register: () => () => {}, restrict: () => () => {}, execute: async () => ({}) },
     webServer: { register: (route) => { routes.push(route); return () => {}; } },
-    get: (name) => (name === 'connection' && fence ? { requestRejection: fence } : undefined),
+    get: (name) => (name === 'connection' ? connectionFor() : undefined),
     on: () => () => {},
     // The plugin injects 'webServer' lazily (it is optional), so hand the
     // callback a child ctx exposing the stubbed webserver.
     inject: (names, callback) => {
+      injected.push(names);
       if (typeof callback === 'function' && names.includes('webServer')) {
         callback({
           webServer: ctx.webServer,
-          get: (name) => (name === 'connection' && fence ? { requestRejection: fence } : undefined),
+          get: (name) => (name === 'connection' ? connectionFor() : undefined),
           effect: (fn) => { const dispose = fn(); return () => { if (typeof dispose === 'function') dispose(); }; },
         });
       }
@@ -60,7 +63,7 @@ function makeCtx({ fence } = {}) {
     effect: (fn) => { const dispose = fn(); return () => { if (typeof dispose === 'function') dispose(); }; },
   };
   apply(ctx);
-  return { routes, handler: routes[0]?.handler };
+  return { routes, handler: routes[0]?.handler, injected };
 }
 
 /** Call the mounted route with a minimal req/res pair; returns the raw body too. */
@@ -260,4 +263,26 @@ it('issue #31: callback forgery (wrong state, unknown server, non-GET) is reject
 
   const missingState = await request(handler, 'GET', `/mcp-manager/callback/${id}?code=synthetic-code`);
   assert.equal(missingState.code, 401, missingState.text);
+});
+
+it('0.2.3: admits through connection.admit when the host has no requestRejection', async () => {
+  const connection = {
+    admit: (req) => (req.headers.cookie === SESSION_COOKIE
+      ? { peer: { principal: { kind: 'owner' } } }
+      : { rejection: 401 }),
+  };
+  const { handler, injected } = makeCtx({ connection });
+  assert.equal((await request(handler, 'GET', '/mcp-manager/api/ping')).code, 401);
+  const allowed = await request(handler, 'GET', '/mcp-manager/api/ping', undefined, { cookie: SESSION_COOKIE });
+  assert.equal(allowed.code, 200, allowed.text);
+  assert.ok(
+    injected.some((names) => names.includes('connection') && names.includes('connection.authentication')),
+    `expected the admission scope to inject connection.authentication, saw ${JSON.stringify(injected)}`,
+  );
+});
+
+it('0.2.3: a non-owner Peer is rejected with 403 and a missing admission API with 503', async () => {
+  const operator = { admit: () => ({ peer: { principal: { kind: 'operator' } } }) };
+  assert.equal((await request(makeCtx({ connection: operator }).handler, 'GET', '/mcp-manager/api/ping')).code, 403);
+  assert.equal((await request(makeCtx({ connection: {} }).handler, 'GET', '/mcp-manager/api/ping')).code, 503);
 });
