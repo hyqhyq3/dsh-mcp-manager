@@ -37,34 +37,46 @@ const SESSION_COOKIE = 'dsh=browser-session';
 const denyUnless = (cookie) => (req) => (req.headers.cookie === cookie ? undefined : 401);
 
 /** Minimal ctx: enough for apply() to mount its route without a real harness. */
-function makeCtx({ fence } = {}) {
+function makeCtx({ fence, connection: explicit, scopedConnection } = {}) {
   const routes = [];
+  const injected = [];
+  const requestListeners = [];
+  const makeEffect = () => (fn) => { const dispose = fn(); return () => { if (typeof dispose === 'function') dispose(); }; };
+  const connectionFor = () => explicit ?? (fence ? { requestRejection: fence } : undefined);
   const ctx = {
     logger: { info() {}, warn() {}, error() {} },
     tools: { guard: () => () => {}, register: () => () => {}, restrict: () => () => {}, execute: async () => ({}) },
     webServer: { register: (route) => { routes.push(route); return () => {}; } },
-    get: (name) => (name === 'connection' && fence ? { requestRejection: fence } : undefined),
+    get: (name) => (name === 'connection' ? connectionFor() : undefined),
     on: () => () => {},
     // The plugin injects 'webServer' lazily (it is optional), so hand the
     // callback a child ctx exposing the stubbed webserver.
     inject: (names, callback) => {
+      injected.push(names);
       if (typeof callback === 'function' && names.includes('webServer')) {
         callback({
           webServer: ctx.webServer,
-          get: (name) => (name === 'connection' && fence ? { requestRejection: fence } : undefined),
-          effect: (fn) => { const dispose = fn(); return () => { if (typeof dispose === 'function') dispose(); }; },
+          get: (name) => (name === 'connection' ? connectionFor() : undefined),
+          on: (event, listener) => { if (event === 'webserver/request') requestListeners.push(listener); return () => {}; },
+          effect: makeEffect(),
+        });
+      } else if (typeof callback === 'function' && names.includes('connection') && names.includes('connection.authentication') && scopedConnection) {
+        callback({
+          connection: scopedConnection,
+          get: (name) => (name === 'connection' ? scopedConnection : undefined),
+          effect: makeEffect(),
         });
       }
       return { dispose: () => {} };
     },
-    effect: (fn) => { const dispose = fn(); return () => { if (typeof dispose === 'function') dispose(); }; },
+    effect: makeEffect(),
   };
   apply(ctx);
-  return { routes, handler: routes[0]?.handler };
+  return { routes, handler: routes[0]?.handler, injected, requestListeners };
 }
 
 /** Call the mounted route with a minimal req/res pair; returns the raw body too. */
-async function request(handler, method, path, body, headers = {}) {
+async function request(handler, method, path, body, headers = {}, peer = undefined) {
   const payload = body === undefined ? [] : [Buffer.from(JSON.stringify(body))];
   const req = {
     method,
@@ -78,10 +90,46 @@ async function request(handler, method, path, body, headers = {}) {
     writeHead(code) { this.code = code; },
     end(chunk) { this.body = chunk ?? ''; },
   };
-  await handler(req, res);
+  await handler(req, res, peer);
   let json;
   try { json = res.body ? JSON.parse(res.body) : undefined; } catch {}
   return { code: res.code, json, text: String(res.body) };
+}
+
+/** Run `webserver/request` listeners before falling through to DSH 0.2.3 route auth. */
+async function dispatchWebServer(mounted, method, path, body, headers = {}, authorize = () => ({ rejection: 401 })) {
+  const payload = body === undefined ? [] : [Buffer.from(JSON.stringify(body))];
+  const req = {
+    method,
+    url: path,
+    headers: { host: '127.0.0.1:3080', ...headers },
+    async *[Symbol.asyncIterator]() { for (const chunk of payload) yield chunk; },
+  };
+  const res = {
+    code: 0,
+    body: '',
+    writeHead(code) { this.code = code; },
+    end(chunk) { this.body = chunk ?? ''; },
+  };
+  let reachedRouteAuth = false;
+  const runNext = async (index) => {
+    if (index < mounted.requestListeners.length) {
+      await mounted.requestListeners[index](req, res, () => runNext(index + 1));
+      return;
+    }
+    reachedRouteAuth = true;
+    const admission = authorize(req);
+    if (admission && 'rejection' in admission) {
+      res.writeHead(admission.rejection, { 'Cache-Control': 'no-store' });
+      res.end(admission.rejection === 403 ? 'forbidden' : 'unauthorized');
+      return;
+    }
+    await mounted.handler(req, res, admission?.peer);
+  };
+  await runNext(0);
+  let json;
+  try { json = res.body ? JSON.parse(res.body) : undefined; } catch {}
+  return { code: res.code, json, text: String(res.body), reachedRouteAuth };
 }
 
 /**
@@ -260,4 +308,138 @@ it('issue #31: callback forgery (wrong state, unknown server, non-GET) is reject
 
   const missingState = await request(handler, 'GET', `/mcp-manager/callback/${id}?code=synthetic-code`);
   assert.equal(missingState.code, 401, missingState.text);
+});
+
+it('0.2.3: admits through the injected connection.authentication scope once at startup', async () => {
+  const bareConnection = {
+    admit: () => { throw new Error('cannot get property "connection.authentication" without inject'); },
+  };
+  const scopedConnection = {
+    admit: (req) => {
+      if (req.headers['sec-fetch-site'] === 'cross-site') return { rejection: 403 };
+      return req.headers.cookie === SESSION_COOKIE
+        ? { peer: { principal: { kind: 'owner' } } }
+        : { rejection: 401 };
+    },
+  };
+  const { handler, injected } = makeCtx({ connection: bareConnection, scopedConnection });
+  const injectCountAfterApply = injected.filter(
+    (names) => names.includes('connection') && names.includes('connection.authentication'),
+  ).length;
+  assert.equal(injectCountAfterApply, 1);
+
+  assert.equal((await request(handler, 'GET', '/mcp-manager/api/ping')).code, 401);
+  assert.equal((await request(handler, 'GET', '/mcp-manager/api/ping', undefined, {
+    cookie: SESSION_COOKIE,
+    'sec-fetch-site': 'cross-site',
+  })).code, 403);
+  const allowed = await request(handler, 'GET', '/mcp-manager/api/ping', undefined, { cookie: SESSION_COOKIE });
+  assert.equal(allowed.code, 200, allowed.text);
+
+  const injectCountAfterRequests = injected.filter(
+    (names) => names.includes('connection') && names.includes('connection.authentication'),
+  ).length;
+  assert.equal(injectCountAfterRequests, 1, 'must not re-inject on every request');
+});
+
+it('<=0.2.2: repeated requests through requestRejection do not trigger per-request inject calls', async () => {
+  const { handler, injected } = makeCtx({ fence: denyUnless(SESSION_COOKIE) });
+  const initialCount = injected.length;
+  assert.equal((await request(handler, 'GET', '/mcp-manager/api/ping')).code, 401);
+  assert.equal((await request(handler, 'GET', '/mcp-manager/api/ping', undefined, { cookie: SESSION_COOKIE })).code, 200);
+  assert.equal((await request(handler, 'GET', '/mcp-manager/api/servers', undefined, { cookie: SESSION_COOKIE })).code, 200);
+  assert.equal(injected.length, initialCount, 'legacy hosts must not leak fibers per request');
+});
+
+it('0.2.3: admit edge cases fail closed (non-owner 403, aborted 401, malformed/async/throwing 503)', async (t) => {
+  let unhandled = 0;
+  const onUnhandled = () => { unhandled += 1; };
+  process.on('unhandledRejection', onUnhandled);
+  t.after(() => process.off('unhandledRejection', onUnhandled));
+
+  const operator = { admit: () => ({ peer: { principal: { kind: 'operator' } } }) };
+  assert.equal((await request(makeCtx({ connection: operator }).handler, 'GET', '/mcp-manager/api/ping')).code, 403);
+
+  const abortedPeer = { admit: () => ({ peer: { principal: { kind: 'owner' }, signal: { aborted: true } } }) };
+  assert.equal((await request(makeCtx({ connection: abortedPeer }).handler, 'GET', '/mcp-manager/api/ping')).code, 401);
+
+  const weirdStatus = { admit: () => ({ rejection: 500 }) };
+  assert.equal((await request(makeCtx({ connection: weirdStatus }).handler, 'GET', '/mcp-manager/api/ping')).code, 503);
+
+  const emptyObject = { admit: () => ({}) };
+  assert.equal((await request(makeCtx({ connection: emptyObject }).handler, 'GET', '/mcp-manager/api/ping')).code, 503);
+
+  const asyncReject = { admit: () => Promise.reject(new Error('async admit')) };
+  assert.equal((await request(makeCtx({ connection: asyncReject }).handler, 'GET', '/mcp-manager/api/ping')).code, 503);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(unhandled, 0, 'rejected thenable from admit() must not leak unhandledRejection');
+
+  const throwing = { admit: () => { throw new Error('boom'); } };
+  assert.equal((await request(makeCtx({ connection: throwing }).handler, 'GET', '/mcp-manager/api/ping')).code, 503);
+
+  assert.equal((await request(makeCtx({ connection: {} }).handler, 'GET', '/mcp-manager/api/ping')).code, 503);
+});
+
+it('0.2.3: honors WebServer-supplied peer without requiring re-admission', async () => {
+  const { handler } = makeCtx();
+  const owner = { principal: { kind: 'owner' }, signal: { aborted: false } };
+  const viewer = { principal: { kind: 'share-viewer' }, signal: { aborted: false } };
+  const aborted = { principal: { kind: 'owner' }, signal: { aborted: true } };
+
+  assert.equal((await request(handler, 'GET', '/mcp-manager/api/ping', undefined, {}, owner)).code, 200);
+  assert.equal((await request(handler, 'GET', '/mcp-manager/api/ping', undefined, {}, viewer)).code, 403);
+  assert.equal((await request(handler, 'GET', '/mcp-manager/api/ping', undefined, {}, aborted)).code, 401);
+});
+
+it('0.2.3: webserver/request intercepts admitted OAuth callbacks across cross-site redirects while forwarding everything else', async (t) => {
+  const stub = await startStub();
+  const mounted = makeCtx({
+    scopedConnection: {
+      admit: (req) => (req.headers.cookie === SESSION_COOKIE
+        ? { peer: { principal: { kind: 'owner' } } }
+        : { rejection: 401 }),
+    },
+  });
+  const authorize = (req) => {
+    if (req.headers['sec-fetch-site'] === 'cross-site') return { rejection: 403 };
+    return req.headers.cookie === SESSION_COOKIE
+      ? { peer: { principal: { kind: 'owner' }, signal: { aborted: false } } }
+      : { rejection: 401 };
+  };
+
+  const created = await dispatchWebServer(mounted, 'POST', '/mcp-manager/api/servers', { name: 'ws-oauth', type: 'http', url: stub.mcpUrl }, { cookie: SESSION_COOKIE }, authorize);
+  assert.equal(created.code, 201, created.text);
+  assert.equal(created.reachedRouteAuth, true);
+  const id = created.json.server.id;
+  t.after(async () => {
+    await request(mounted.handler, 'DELETE', `/mcp-manager/api/servers/${id}`, undefined, { cookie: SESSION_COOKIE });
+    await stub.close();
+  });
+
+  const auth = await dispatchWebServer(mounted, 'POST', `/mcp-manager/api/servers/${id}/auth`, undefined, { cookie: SESSION_COOKIE }, authorize);
+  assert.equal(auth.code, 200, auth.text);
+  const state = new URL(auth.json.authorizeUrl).searchParams.get('state');
+
+  // Unauthenticated admin API call still falls through to WebServer auth.
+  const apiNoCookie = await dispatchWebServer(mounted, 'GET', '/mcp-manager/api/servers', undefined, {}, authorize);
+  assert.equal(apiNoCookie.code, 401);
+  assert.equal(apiNoCookie.reachedRouteAuth, true);
+
+  // Forged state and foreign Host both fall through to WebServer auth (rejected 403 cross-site / 401 no cookie).
+  const forged = await dispatchWebServer(mounted, 'GET', `/mcp-manager/callback/${id}?code=synthetic-code&state=forged`, undefined, { 'sec-fetch-site': 'cross-site' }, authorize);
+  assert.equal(forged.code, 403);
+  assert.equal(forged.reachedRouteAuth, true);
+  assert.equal(stub.forms.length, 0);
+
+  const foreignHost = await dispatchWebServer(mounted, 'GET', `/mcp-manager/callback/${id}?code=synthetic-code&state=${state}`, undefined, { host: 'evil.example.com', 'sec-fetch-site': 'cross-site' }, authorize);
+  assert.equal(foreignHost.code, 403);
+  assert.equal(foreignHost.reachedRouteAuth, true);
+  assert.equal(stub.forms.length, 0);
+
+  // Valid pending callback with matching host, no session cookie, and cross-site navigation completes before WebServer rejects it.
+  const callback = await dispatchWebServer(mounted, 'GET', `/mcp-manager/callback/${id}?code=synthetic-code&state=${state}`, undefined, { 'sec-fetch-site': 'cross-site' }, authorize);
+  assert.equal(callback.reachedRouteAuth, false);
+  assert.equal(callback.code, 200);
+  assert.match(callback.text, /Authorized/, callback.text);
+  assert.equal(stub.forms.length, 1);
 });
