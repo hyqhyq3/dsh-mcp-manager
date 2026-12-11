@@ -224,6 +224,12 @@ v0.15.1 的 `test/on-demand-deferral.test.js` 复现 DSH 0.2.2 的破坏（提�
 的 harness 未复测。证据与边界见 [v0.15.1 验证记录](docs/release-v0.15.1.md)。
 本次只在兼容性声明中新增已实测的两个条目。
 
+v0.18.1 的 `test/admin-auth-fence.test.js` 覆盖 DSH 0.2.3 上的管理接口准入：
+请求通过启动时注入一次的 `connection.admit` 作用域放行，非 owner 的 peer 得到 403，
+格式错误或异步的 `admit()` 结果以 503 失败关闭，待处理的 OAuth 回调先于路由准入被处理，
+因此跨站 IdP 跳转仍能完成。在 DSH 0.2.3-alpha.2 上，设置 → MCP 页面不再显示空服务器列表和
+HTTP 503。证据与边界见 [v0.18.1 验证记录](docs/release-v0.18.1.md)。
+
 v0.18.0 的 `test/workspace-trust.test.js` 通过真实 `apply()` API 覆盖确认门：
 未确认的条目从不连接、不注册工具、手动连接也被拒绝；确认后连接并持久化指纹；
 URL/命令变化后撤回旧工具并要求重新确认；改 `disabled` 不要求；设置页写入只确认

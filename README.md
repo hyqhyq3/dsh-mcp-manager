@@ -255,6 +255,14 @@ dictionary parity test covers the new strings. A live browser click-through and
 Windows remain unverified; see [v0.16.0 verification](docs/release-v0.16.0.md).
 This does not expand the DSH compatibility matrix.
 
+For v0.18.1, `test/admin-auth-fence.test.js` covers the admin gate on DSH 0.2.3:
+requests are admitted through the `connection.admit` scope injected once at
+startup, a non-owner peer gets 403, malformed or async `admit()` results fail
+closed with 503, and a pending OAuth callback is served ahead of route
+admission so a cross-site IdP redirect still completes. On DSH 0.2.3-alpha.2
+the Settings → MCP page no longer shows an empty server list with HTTP 503.
+Evidence and boundaries: [v0.18.1 verification](docs/release-v0.18.1.md).
+
 For v0.18.0, `test/workspace-trust.test.js` covers the approval gate over the
 real `apply()` API: an unapproved entry never connects, registers no tools and
 refuses a manual connect; approving connects it and persists the fingerprint;
