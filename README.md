@@ -57,6 +57,12 @@ npx -p @deepseek-ai/dsh dsh plugin --profile web add github:hyqhyq3/dsh-mcp-mana
 
 Then restart `dsh --profile web` and refresh the page. The package declares a `dsh.bundle.patch`, so the plugin activates automatically — no manual `cordis.patch.yml` editing.
 
+**Coexists with the built-in MCP manager (v0.18.3).** The plugin's bundle row is `mcp-manager-plugin`. Up to v0.18.2 it was `mcp-manager`, the id DSH's own web bundle uses for `@deepseek-ai/dsh-mcp-manager` (shipped since DSH `0.2.2-rc.2`), so installing the plugin silently took that row's place. From DSH 0.2.3 the built-in `mcp-account` row then stayed pending at boot with `warning: 1 entry did not activate … waiting for service: mcpManager`, and the built-in manager's features were off: MCP connector accounts on the Plugins page, the MCP methods of the JSON-RPC SDK, and LiveShare's MCP remotes. Both managers now load side by side. What that means for you:
+
+- Servers configured in the built-in manager before the plugin was installed become active again after upgrading. Remove or disable them there if you do not want their tools in the model's catalog.
+- Do not configure the same server name in both. Both register tools as `mcp__<server>__<tool>`, and whichever registers second fails with `tool "mcp__<server>__<tool>" is already registered`. Nothing else breaks; the first registration keeps working.
+- To keep the built-in manager off, add `- id: mcp-manager\n  disabled: true` to the profile's `cordis.patch.yml`. That is a user choice, not the default, and it brings the boot warning back on DSH 0.2.3.
+
 > The MCP server's OAuth provider must allow a loopback redirect (`http://127.0.0.1:<port>/mcp-manager/callback/<id>`), which is where the DSH GUI webserver receives the code. The origin is derived from your browser's own address, so any host/port the GUI is served on works.
 
 ## Usage

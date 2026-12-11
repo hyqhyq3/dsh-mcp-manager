@@ -50,6 +50,12 @@ npx -p @deepseek-ai/dsh dsh plugin --profile web add github:hyqhyq3/dsh-mcp-mana
 
 重启 `dsh --profile web` 并刷新页面。包内声明了 `dsh.bundle.patch`，插件自动激活——无需手动改 `cordis.patch.yml`。
 
+**与内置 MCP 管理器共存（v0.18.3）。** 插件的 bundle 行 id 是 `mcp-manager-plugin`。到 v0.18.2 为止它是 `mcp-manager`，而 DSH 自带的 web bundle 正是用这个 id 挂载 `@deepseek-ai/dsh-mcp-manager`（自 DSH `0.2.2-rc.2` 起内置），所以装上本插件会悄悄顶掉那一行。从 DSH 0.2.3 起，内置的 `mcp-account` 行因此在启动时一直等待，打印 `warning: 1 entry did not activate … waiting for service: mcpManager`，内置管理器的功能也随之失效：插件页的 MCP 连接器账户、JSON-RPC SDK 的 MCP 方法，以及 LiveShare 的 MCP 远程调用。现在两套管理器并行加载。对你意味着：
+
+- 装本插件之前在内置管理器里配置过的服务器，升级后会重新生效。如果不想让它们的工具进入模型目录，请在那里删除或禁用。
+- 不要在两边配置同名服务器。两边都按 `mcp__<服务器>__<工具>` 注册工具，后注册的一方会报 `tool "mcp__<服务器>__<工具>" is already registered`。除此之外不会有其它损坏，先注册的一方继续可用。
+- 如果想让内置管理器保持关闭，在 profile 的 `cordis.patch.yml` 里加 `- id: mcp-manager\n  disabled: true`。这是用户自己的选择，不是默认行为，而且在 DSH 0.2.3 上会让启动警告重新出现。
+
 > MCP 服务器的 OAuth 提供方需要允许回环重定向（`http://127.0.0.1:<port>/mcp-manager/callback/<id>`）——DSH GUI 自身的 webserver 会接收授权码。origin 从浏览器实际地址动态派生，GUI 用任意 host/port 访问都可以。
 
 ## 使用

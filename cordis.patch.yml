@@ -1,6 +1,12 @@
 # The dsh-mcp-manager bundle patch: activates the plugin row in any profile
 # that installs this package (via `dsh plugin --profile <name> add ...`).
 # The user's own cordis.patch.yml may still override or disable this row by id.
+#
+# The id must not be `mcp-manager`: that is the DSH web bundle's own row for
+# `@deepseek-ai/dsh-mcp-manager`, which provides the `mcpManager` service. A row
+# inserted under the same id takes its place, and from DSH 0.2.3 on the
+# `mcp-account` row then stays pending at boot ("waiting for service:
+# mcpManager"). This plugin coexists with the built-in manager instead.
 - insert:
-    - id: mcp-manager
+    - id: mcp-manager-plugin
       name: 'dsh-mcp-manager'
