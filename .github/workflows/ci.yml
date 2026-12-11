@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  unit:
+    name: Unit tests (Linux, Node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['22', '24']
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Syntax check
+        run: node --check lib/index.js && node --check lib/client.js
+      - name: Unit tests
+        run: npm test
+
+  hosts:
+    name: Real DSH ${{ matrix.dsh }} (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        dsh: ['0.2.1-rc.2', '0.2.2-rc.5', '0.2.3-alpha.4']
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Install the host into a throwaway prefix
+        run: |
+          mkdir -p "$RUNNER_TEMP/host"
+          npm install --prefix "$RUNNER_TEMP/host" --no-audit --no-fund "@deepseek-ai/dsh@${{ matrix.dsh }}"
+          node -e "console.log('host', require('$RUNNER_TEMP/host/node_modules/@deepseek-ai/dsh/package.json').version)"
+      - name: Real-harness verifiers
+        run: |
+          for script in verify-broker-dsh verify-deferral-dsh verify-oauth-dsh verify-real-dsh verify-transport-redaction-dsh verify-timeout-dsh; do
+            echo "::group::$script"
+            node "scripts/$script.mjs" "$RUNNER_TEMP/host"
+            echo "::endgroup::"
+          done

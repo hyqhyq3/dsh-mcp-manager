@@ -113,14 +113,21 @@ repository.
 
 ## Reproduce without real user configuration
 
-Use Node 24 and separate temporary npm prefixes containing the two exact DSH
-versions (installing dependencies may need network access). Then run:
+Install each DSH version into its own temporary npm prefix (installing
+dependencies may need network access), then run:
 
 ```sh
 node --test test/broker-presentation.test.js test/client-language.test.js
-node scripts/verify-broker-dsh.mjs /temporary/prefix-0.2.0-rc.2 /tmp/broker-020.json
 node scripts/verify-broker-dsh.mjs /temporary/prefix-0.2.1-rc.2 /tmp/broker-021.json
+node scripts/verify-broker-dsh.mjs /temporary/prefix-0.2.2-rc.5 /tmp/broker-022rc5.json
+node scripts/verify-broker-dsh.mjs /temporary/prefix-0.2.3-alpha.4 /tmp/broker-023.json
 ```
+
+The verifier asserts each host's rows in `test/fixtures/broker-presentation.snapshot.json`.
+To add a host, run it with `--record-snapshot`, review the written numbers
+against the tables above, and commit them. `0.2.0-rc.2` is no longer verified:
+its login predates the token exchange every other verifier shares, and the
+`both` mode went away with it.
 
 The opt-in verifier boots the actual CLI/Loader and web profile, creates two
 loopback HTTP MCP servers with 35 + 34 tools, creates independent agents, runs

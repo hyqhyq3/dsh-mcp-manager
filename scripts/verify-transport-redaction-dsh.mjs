@@ -2,11 +2,9 @@
 // Usage: node scripts/verify-transport-redaction-dsh.mjs <DSH npm prefix> [evidence.json]
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join, resolve, dirname, delimiter } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { spawn } from 'node:child_process';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import loaderCheck from './lib/loader.mjs';
 
 // This function is serialized into a test-only Loader plugin below.
 async function verify(ctx) {
@@ -17,14 +15,6 @@ async function verify(ctx) {
     levels: { default: 3 },
     export(message) { logs.push(message.args.map(String).join(' ')); },
   });
-  const until = async predicate => {
-    const end = Date.now() + 15000;
-    while (Date.now() < end) {
-      if (await predicate()) return;
-      await new Promise(resolve => setTimeout(resolve, 20));
-    }
-    throw new Error('redaction Loader condition timed out');
-  };
   const token = `synthetic-credential-prefix-${'x'.repeat(700)}-end`;
   let stream;
   let refresh = false;
@@ -59,16 +49,7 @@ async function verify(ctx) {
   const ids = [];
   let api;
   try {
-    await until(() => ctx.webServer.port);
-    api = async (method, path, body) => {
-      const response = await fetch(`${ctx.webServer.getOrigin()}/mcp-manager/api/${path}`, {
-        method, headers: { 'Content-Type': 'application/json' },
-        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      });
-      assert.ok(response.ok, `API ${method} ${path}: HTTP ${response.status}`);
-      return response.json();
-    };
-    await until(async () => { try { return (await api('GET', 'ping')).ok; } catch { return false; } });
+    api = await sessionApi(ctx, __SCRATCH__);
     process.env.DSH_REDACTION_TEST_TOKEN = token;
     for (const name of ['bad', 'live']) {
       const created = await api('POST', 'servers', {
@@ -99,53 +80,31 @@ async function verify(ctx) {
   }
 }
 
-assert.ok(process.argv[2], 'Supply an npm prefix containing @deepseek-ai/dsh');
-const runtime = resolve(process.argv[2]);
-const version = JSON.parse(readFileSync(join(runtime, 'node_modules/@deepseek-ai/dsh/package.json'))).version;
-const scratch = mkdtempSync(join(tmpdir(), 'dsh-mm-redaction-loader-'));
-const workspace = join(scratch, 'workspace');
-mkdirSync(workspace);
-const resultPath = join(scratch, 'result.json');
-const verifierPath = join(scratch, 'verify.mjs');
-writeFileSync(verifierPath, `import assert from 'node:assert/strict';
+await loaderCheck({
+  runtime: resolve(process.argv[2] ?? ''),
+  label: 'redaction-loader',
+  async prepare({ scratch, version, resultPath, harness }) {
+    const verifierPath = join(scratch, 'verify.mjs');
+    writeFileSync(verifierPath, `import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { writeFileSync } from 'node:fs';
+import { until, sessionApi } from ${JSON.stringify(harness)};
 export const inject = ['webServer'];
+const __SCRATCH__ = ${JSON.stringify(scratch)};
 ${verify.toString()}
 export function apply(ctx) {
   void verify(ctx).then(result => writeFileSync(${JSON.stringify(resultPath)}, JSON.stringify({ ok: true, result })),
     error => writeFileSync(${JSON.stringify(resultPath)}, JSON.stringify({ ok: false, error: error.stack })));
 }
 `);
-const patchPath = join(scratch, 'smoke.yml');
-const hostPath = fileURLToPath(new URL('../lib/index.js', import.meta.url));
-writeFileSync(patchPath, `- insert:\n    - id: redaction-manager\n      name: ${JSON.stringify(hostPath)}\n    - id: redaction-verifier\n      name: ${JSON.stringify(verifierPath)}\n`);
-let output = '';
-const child = spawn(process.execPath, [join(runtime, 'node_modules/@deepseek-ai/dsh/lib/bin.js'), '--profile', 'web', '--patch', patchPath, '--no-open', '--port', '0'], {
-  cwd: workspace,
-  env: { ...process.env, HOME: scratch, USERPROFILE: scratch, DSH_HOME: join(scratch, '.dsh'), DEEPSEEK_API_KEY: '', PATH: `${dirname(process.execPath)}${delimiter}${process.env.PATH}` },
-  stdio: ['ignore', 'pipe', 'pipe'],
+    return { rows: [{ id: 'redaction-verifier', name: verifierPath }], timeoutMs: 60000 };
+  },
+  async settle({ result, version, output }) {
+    assert.equal(result.ok, true, `${result.error}\n${output}`);
+    const expected = JSON.parse(readFileSync(new URL('../test/fixtures/transport-redaction.snapshot.json', import.meta.url), 'utf8'));
+    assert.deepEqual(result.result, expected);
+    assert.equal(output.includes('synthetic-credential-prefix'), false, 'host log must not contain the synthetic credential prefix');
+    return { ...result, dsh: version, node: process.version, platform: process.platform, hostWarningRedacted: true };
+  },
+  evidencePath: process.argv[3],
 });
-child.stdout.on('data', chunk => output += chunk);
-child.stderr.on('data', chunk => output += chunk);
-child.on('error', error => output += error.stack);
-const exit = new Promise(resolve => child.once('exit', resolve));
-const safeOutput = () => output.replace(/([?&]token=)[^&\s]*/g, '$1<redacted>');
-try {
-  const end = Date.now() + 45000;
-  while (!existsSync(resultPath) && Date.now() < end && child.exitCode === null) await new Promise(resolve => setTimeout(resolve, 50));
-  assert.ok(existsSync(resultPath), `Loader verification did not finish:\n${safeOutput()}`);
-  const evidence = JSON.parse(readFileSync(resultPath));
-  assert.equal(evidence.ok, true, `${evidence.error}\n${safeOutput()}`);
-  const expected = JSON.parse(readFileSync(new URL('../test/fixtures/transport-redaction.snapshot.json', import.meta.url)));
-  assert.deepEqual(evidence.result, expected);
-  assert.equal(output.includes('synthetic-credential-prefix'), false, 'host log must not contain the synthetic credential prefix');
-  const result = { ...evidence, dsh: version, node: process.version, platform: process.platform, hostWarningRedacted: true };
-  console.log(JSON.stringify(result, null, 2));
-  if (process.argv[3]) writeFileSync(resolve(process.argv[3]), JSON.stringify(result, null, 2) + '\n');
-} finally {
-  child.kill('SIGTERM');
-  await Promise.race([exit, new Promise(resolve => setTimeout(resolve, 3000))]);
-  if (child.exitCode === null) { child.kill('SIGKILL'); await exit; }
-  rmSync(scratch, { recursive: true, force: true });
-}

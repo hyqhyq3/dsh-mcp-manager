@@ -1,10 +1,11 @@
 // Copied into a disposable profile by scripts/verify-deferral-dsh.mjs.
-// The two placeholders are replaced before Cordis loads this module.
+// Placeholders are replaced before Cordis loads this module.
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { visibleTools } from __HARNESS__;
 
 export const name = 'deferral-verifier';
 export const inject = ['agents', 'tools', 'systemPrompt', 'webServer', 'ptcRuntime'];
@@ -130,6 +131,7 @@ async function verify(ctx) {
     };
     const text = result => result.content.filter(block => block.type === 'text').map(block => block.text).join('\n');
     const direct = assembly => assembly.tools.filter(tool => tool.name.startsWith('mcp__'));
+    let programFormat = 'function-body';
 
     await api('POST', '/settings/on-demand', { enabled: false });
     const native = await create('native', 'native');
@@ -157,12 +159,7 @@ async function verify(ctx) {
     // the agent's visible def stays the full marked global registration and no
     // per-agent shadow stub (empty parameters) appears.
     await assemble(native, { provider: 'deferral-none', model: 'unregistered' });
-    // 0.2.3 replaced `schemas(scope)` with `getAll(scope)`, which returns the
-    // live definitions; only the fields read below are needed from either.
-    const visible = agent => (typeof ctx.tools.schemas === 'function'
-      ? ctx.tools.schemas(agent)
-      : ctx.tools.getAll(agent));
-    const failSafe = visible(native).find(tool => tool.name === 'mcp__defer__echo_a');
+    const failSafe = visibleTools(ctx.tools, native).find(tool => tool.name === 'mcp__defer__echo_a');
     evidence.routeGateFailSafe = failSafe !== undefined
       && failSafe.deferLoading === true
       && [...Object.values(failSafe.parameters?.properties ?? {})].length > 0;
@@ -185,11 +182,11 @@ async function verify(ctx) {
     // a statement program shows it with `inspect(...)`.
     const program = { description: 'direct call from a program' };
     let viaCode = await execute(ptc, 'run_code', { ...program, code: "return await tools.mcp__defer__echo_b({text: 'ptc'});" });
-    evidence.programFormat = 'function-body';
     if (viaCode.isError && /Return statement is not allowed/.test(text(viaCode))) {
-      evidence.programFormat = 'statements';
+      programFormat = 'statements';
       viaCode = await execute(ptc, 'run_code', { ...program, code: "inspect(await tools.mcp__defer__echo_b({text: 'ptc'}));" });
     }
+    evidence.programFormat = programFormat;
     assert.equal(viaCode.isError, false, JSON.stringify(viaCode));
     assert.match(JSON.stringify(viaCode), /defer:echo_b:ptc/);
 
@@ -202,7 +199,7 @@ async function verify(ctx) {
     assert.equal(restored.isError, false, JSON.stringify(restored));
 
     assert.equal(calls.filter(call => call.arguments.text === 'broker').length, 1);
-    writeFileSync(join(scratch, 'result.json'), JSON.stringify({
+    writeFileSync(__RESULT__, JSON.stringify({
       ok: true,
       dsh: version,
       node: process.versions.node,
@@ -216,7 +213,7 @@ async function verify(ctx) {
       modelRequests: 0,
     }));
   } catch (error) {
-    writeFileSync(join(scratch, 'result.json'), JSON.stringify({ ok: false, error: error.stack }));
+    writeFileSync(__RESULT__, JSON.stringify({ ok: false, error: error.stack }));
   } finally {
     for (const handle of handles.reverse()) await handle.dispose();
     server.closeAllConnections();

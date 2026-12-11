@@ -1,48 +1,43 @@
-// Keyless real Loader + agent + registry + Node PTC runtime verification.
-// Usage: node scripts/verify-broker-dsh.mjs <temporary npm prefix> [evidence.json]
+// Keyless real Loader + agent + registry + Node PTC runtime verification of
+// what each presentation costs and what the broker changes in it.
+// Usage: node scripts/verify-broker-dsh.mjs <DSH npm prefix> [evidence.json] [--record-snapshot]
+// `--record-snapshot` rewrites this host's rows in the snapshot file instead
+// of asserting them; review the diff before committing it.
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join, resolve, dirname, delimiter } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { spawn } from 'node:child_process';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import loaderCheck, { compareVersions } from './lib/loader.mjs';
 
-assert.ok(process.argv[2], 'Supply a temporary npm prefix containing DSH');
-const runtime = resolve(process.argv[2]);
-const version = JSON.parse(readFileSync(join(runtime, 'node_modules/@deepseek-ai/dsh/package.json'))).version;
-assert.ok(['0.2.0-rc.2', '0.2.1-rc.2'].includes(version), `Unverified host ${version}`);
-const scratch = mkdtempSync(join(tmpdir(), 'dsh-mm-broker-real-'));
-const workspace = join(scratch, 'workspace');
-mkdirSync(workspace);
-const resultPath = join(scratch, 'result.json');
-const verifier = join(scratch, 'verify.mjs');
-const fixture = fileURLToPath(new URL('./fixtures/broker-dsh-verifier.mjs', import.meta.url));
-const expected = readFileSync(new URL('../test/fixtures/broker-presentation.snapshot.json', import.meta.url), 'utf8');
-writeFileSync(verifier, readFileSync(fixture, 'utf8').replaceAll('__SCRATCH__', JSON.stringify(scratch)).replaceAll('__VERSION__', JSON.stringify(version)).replaceAll('__EXPECTED__', expected));
-const patch = join(scratch, 'smoke.yml');
-const host = fileURLToPath(new URL('../lib/index.js', import.meta.url));
-writeFileSync(patch, `- insert:\n    - id: broker-manager\n      name: ${JSON.stringify(host)}\n    - id: broker-verifier\n      name: ${JSON.stringify(verifier)}\n`);
-let output = '';
-const child = spawn(process.execPath, [join(runtime, 'node_modules/@deepseek-ai/dsh/lib/bin.js'), '--profile', 'web', '--patch', patch, '--no-open', '--port', '0'], {
-  cwd: workspace,
-  env: { ...process.env, HOME: scratch, USERPROFILE: scratch, DSH_HOME: join(scratch, '.dsh'), DEEPSEEK_API_KEY: '', PATH: `${dirname(process.execPath)}${delimiter}${process.env.PATH}` },
-  stdio: ['ignore', 'pipe', 'pipe'],
+const SNAPSHOT = new URL('../test/fixtures/broker-presentation.snapshot.json', import.meta.url);
+const record = process.argv.includes('--record-snapshot');
+const evidencePath = process.argv.slice(3).find(argument => !argument.startsWith('--'));
+
+await loaderCheck({
+  runtime: resolve(process.argv[2] ?? ''),
+  label: 'broker-real',
+  async prepare({ scratch, version, resultPath, harness }) {
+    const dshRoot = join(resolve(process.argv[2]), 'node_modules/@deepseek-ai/dsh');
+    const verifier = join(scratch, 'verify.mjs');
+    writeFileSync(verifier, readFileSync(new URL('./fixtures/broker-dsh-verifier.mjs', import.meta.url), 'utf8')
+      .replaceAll('__SCRATCH__', JSON.stringify(scratch))
+      .replaceAll('__VERSION__', JSON.stringify(version))
+      .replaceAll('__RESULT__', JSON.stringify(resultPath))
+      .replaceAll('__HARNESS__', JSON.stringify(harness))
+      .replaceAll('__DSH_ROOT__', JSON.stringify(dshRoot))
+      .replaceAll('__RECORD__', JSON.stringify(record))
+      .replaceAll('__REGISTRY_ASSEMBLY__', JSON.stringify(compareVersions(version, '0.2.2-alpha.2') >= 0))
+      .replaceAll('__EXPECTED__', readFileSync(SNAPSHOT, 'utf8')));
+    return { rows: [{ id: 'broker-verifier', name: verifier }], timeoutMs: 90000 };
+  },
+  async settle({ result, version, output }) {
+    assert.equal(result.ok, true, `${result.error}\n${output}`);
+    if (record) {
+      const snapshot = JSON.parse(readFileSync(SNAPSHOT, 'utf8'));
+      snapshot[version] = result.observed;
+      writeFileSync(SNAPSHOT, JSON.stringify(snapshot, null, 2) + '\n');
+    }
+    const { observed, ...rest } = result;
+    return { ...rest, node: process.version, platform: process.platform };
+  },
+  evidencePath,
 });
-child.stdout.on('data', chunk => output += chunk);
-child.stderr.on('data', chunk => output += chunk);
-const exit = new Promise(resolveExit => child.once('exit', resolveExit));
-child.on('error', error => { output += error.stack; });
-try {
-  const end = Date.now() + 90000;
-  while (!existsSync(resultPath) && Date.now() < end && child.exitCode === null) await new Promise(resolveWait => setTimeout(resolveWait, 100));
-  assert.ok(existsSync(resultPath), `Broker verification did not finish:\n${output}`);
-  const result = JSON.parse(readFileSync(resultPath));
-  assert.equal(result.ok, true, `${result.error}\n${output}`);
-  console.log(JSON.stringify(result, null, 2));
-  if (process.argv[3]) writeFileSync(resolve(process.argv[3]), JSON.stringify(result, null, 2) + '\n');
-} finally {
-  child.kill('SIGTERM');
-  await Promise.race([exit, new Promise(resolveWait => setTimeout(resolveWait, 3000))]);
-  if (child.exitCode === null) { child.kill('SIGKILL'); await exit; }
-  rmSync(scratch, { recursive: true, force: true });
-}

@@ -1,48 +1,33 @@
-// Real Loader/registry verification of >60s tools; no model or external MCP.
-// Usage: node scripts/verify-timeout-dsh.mjs <temporary DSH npm prefix> [evidence.json]
+// Real Loader/registry verification of >60s tool calls across the three
+// transports, the native broker and the plugin default. No model request.
+// Usage: node scripts/verify-timeout-dsh.mjs <DSH npm prefix> [evidence.json]
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join, resolve, dirname, delimiter } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { spawn } from 'node:child_process';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import loaderCheck from './lib/loader.mjs';
 
-assert.ok(process.argv[2], 'Supply a temporary npm prefix containing DSH');
-const runtime = resolve(process.argv[2]);
-const version = JSON.parse(readFileSync(join(runtime, 'node_modules/@deepseek-ai/dsh/package.json'))).version;
-assert.equal(version, '0.2.1-rc.2');
-const scratch = mkdtempSync(join(tmpdir(), 'dsh-mm-timeout-real-'));
-const workspace = join(scratch, 'workspace'); mkdirSync(workspace);
-const fixtureUrl = new URL('../test/fixtures/timeout-mcp.mjs', import.meta.url).href;
-const verifier = join(scratch, 'verify.mjs');
+const runtime = resolve(process.argv[2] ?? '');
 const expected = readFileSync(new URL('../test/fixtures/tool-timeout.snapshot.json', import.meta.url), 'utf8');
-writeFileSync(verifier, readFileSync(new URL('./fixtures/timeout-dsh-verifier.mjs', import.meta.url), 'utf8')
-  .replaceAll('__SCRATCH__', JSON.stringify(scratch)).replaceAll('__VERSION__', JSON.stringify(version))
-  .replaceAll('__MCP_FIXTURE__', JSON.stringify(fixtureUrl)).replaceAll('__EXPECTED__', expected));
-const patch = join(scratch, 'smoke.yml');
-const host = fileURLToPath(new URL('../lib/index.js', import.meta.url));
-writeFileSync(patch, `- insert:\n    - id: timeout-manager\n      name: ${JSON.stringify(host)}\n      config:\n        toolCallTimeoutMs: 1000\n    - id: timeout-verifier\n      name: ${JSON.stringify(verifier)}\n`);
-let output = '';
-const child = spawn(process.execPath, [join(runtime, 'node_modules/@deepseek-ai/dsh/lib/bin.js'), '--profile', 'web', '--patch', patch, '--no-open', '--port', '0'], {
-  cwd: workspace,
-  env: { ...process.env, HOME: scratch, USERPROFILE: scratch, DSH_HOME: join(scratch, '.dsh'), DEEPSEEK_API_KEY: '', PATH: `${dirname(process.execPath)}${delimiter}${process.env.PATH}` },
-  stdio: ['ignore', 'pipe', 'pipe'],
+const fixtureUrl = new URL('../test/fixtures/timeout-mcp.mjs', import.meta.url).href;
+
+await loaderCheck({
+  runtime,
+  label: 'timeout-real',
+  async prepare({ scratch, version, resultPath, harness }) {
+    assert.ok(/^0\.2\./.test(version), `The timeout verifier targets DSH 0.2.x; ${version} is not covered`);
+    const verifier = join(scratch, 'verify.mjs');
+    writeFileSync(verifier, readFileSync(new URL('./fixtures/timeout-dsh-verifier.mjs', import.meta.url), 'utf8')
+      .replaceAll('__SCRATCH__', JSON.stringify(scratch))
+      .replaceAll('__RESULT__', JSON.stringify(resultPath))
+      .replaceAll('__VERSION__', JSON.stringify(version))
+      .replaceAll('__HARNESS__', JSON.stringify(harness))
+      .replaceAll('__MCP_FIXTURE__', JSON.stringify(fixtureUrl))
+      .replaceAll('__EXPECTED__', expected));
+    return { rows: [{ id: 'timeout-verifier', name: verifier }], managerConfig: { toolCallTimeoutMs: 1000 }, timeoutMs: 300000 };
+  },
+  async settle({ result, version, output }) {
+    assert.equal(result.ok, true, `${result.error}\n${output}`);
+    return { ...result, dsh: version, node: process.version, platform: process.platform };
+  },
+  evidencePath: process.argv[3],
 });
-child.stdout.on('data', chunk => output += chunk);
-child.stderr.on('data', chunk => output += chunk);
-const exit = new Promise(resolveExit => child.once('exit', resolveExit));
-child.on('error', error => { output += error.stack; });
-try {
-  const end = Date.now() + 120000;
-  while (!existsSync(join(scratch, 'result.json')) && Date.now() < end && child.exitCode === null) await new Promise(resolveWait => setTimeout(resolveWait, 100));
-  assert.ok(existsSync(join(scratch, 'result.json')), `Timeout verification did not finish:\n${output}`);
-  const result = JSON.parse(readFileSync(join(scratch, 'result.json')));
-  assert.equal(result.ok, true, `${result.error}\n${output}`);
-  console.log(JSON.stringify(result, null, 2));
-  if (process.argv[3]) writeFileSync(resolve(process.argv[3]), JSON.stringify(result, null, 2) + '\n');
-} finally {
-  child.kill('SIGTERM');
-  await Promise.race([exit, new Promise(resolveWait => setTimeout(resolveWait, 3000))]);
-  if (child.exitCode === null) { child.kill('SIGKILL'); await exit; }
-  rmSync(scratch, { recursive: true, force: true });
-}

@@ -69,7 +69,18 @@ then restart `dsh --profile web` and reload the page. The API liveness probe is 
 
 Tests that may read or write a real profile must also set scratch `HOME`, `USERPROFILE`, and `DSH_HOME` before importing modules that resolve profile paths. `homedir()` uses `USERPROFILE` on Windows, and module-level paths can be fixed at import time; see `test/oauth-discovery.test.js` for an isolation assertion.
 
-Real-harness verification of the 0.2.x contract: `node scripts/verify-deferral-dsh.mjs <npm prefix containing @deepseek-ai/dsh>` boots a disposable profile with a mock MCP server and asserts the assembly, the hiding mechanism (`deferLoading` on `0.2.2+`, the waterfall filter on `0.2.1`), broker dispatch, PTC access and the toggle — no model request is submitted. Run it once per declared `0.2.*` release; the result JSON records the contract it observed, so a `0.2.1` pass is not evidence for `0.2.2`.
+Real-harness verification: each `scripts/verify-*-dsh.mjs <npm prefix containing @deepseek-ai/dsh> [evidence.json]` boots a disposable DSH `web` profile with this plugin and one test-only verifier, and submits no model request. They share `scripts/lib/loader.mjs` (the launcher: scratch `HOME`/`DSH_HOME`, launcher-token capture, result file, teardown) and `scripts/fixtures/loader-harness.mjs` (the verifier's helpers: session-cookie exchange for the fenced admin API, `visibleTools` over both registry contracts, the dual `execute` shape, both `run_code` syntaxes, workspace trust approval). Put new verifier logic there instead of copying it into a fixture.
+
+| Script | What it proves |
+| --- | --- |
+| `verify-broker-dsh` | Presentation cost per mode and what the broker changes; rows asserted per host in `test/fixtures/broker-presentation.snapshot.json` (`--record-snapshot` rewrites them; review the diff) |
+| `verify-deferral-dsh` | The hiding mechanism (`deferLoading` from 0.2.2, the waterfall filter before), broker dispatch, the issue-#33 route gate, a PTC direct call, the toggle |
+| `verify-oauth-dsh` | Dynamic registration, S256 PKCE, the callback exchange, a manual-client refresh, 401 resource metadata |
+| `verify-real-dsh` | A workspace entry stays untrusted until approved, then connects on a delayed server |
+| `verify-transport-redaction-dsh` | Credentials never reach the attempt log or the host log (snapshot in `test/fixtures/transport-redaction.snapshot.json`) |
+| `verify-timeout-dsh` | >60 s calls through stdio, Streamable HTTP, HTTP-with-SSE and the broker; the per-server and profile budgets (snapshot in `test/fixtures/tool-timeout.snapshot.json`) |
+
+CI (`.github/workflows/ci.yml`) runs `npm test` on Node 22 and 24 and all six scripts on Linux against DSH `0.2.1-rc.2`, `0.2.2-rc.5` and `0.2.3-alpha.4`. A pass on one host is not evidence for another. To verify a new DSH release: add it to the CI matrix, record the broker snapshot if it differs, run the rest, then add it to `dsh.compatibility.dshReleases`.
 
 The broker's harness-facing contract is covered by `test/broker-presentation.test.js` (waterfall payloads, per-assembly mode changes) and `test/on-demand-deferral.test.js` (missing `tools` array, `deferLoading` marking and the toggle re-registration); run both when touching tool registration or the guards.
 

@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startTimeoutMcp } from __MCP_FIXTURE__;
+import { until, sessionApi, visibleTools, callTool, trustWorkspace } from __HARNESS__;
 
 export const name = 'timeout-verifier';
 export const inject = ['agents', 'tools', 'systemPrompt', 'webServer'];
@@ -15,24 +16,8 @@ async function verify(ctx) {
   let sequence = 0;
   const contract = [];
   const metrics = [];
-  const until = async fn => {
-    const end = Date.now() + 15000;
-    while (Date.now() < end) {
-      if (await fn()) return;
-      await new Promise(resolve => setTimeout(resolve, 50));
-    }
-    throw new Error('timeout verification did not become ready');
-  };
   try {
-    await until(async () => ctx.webServer.port && (await fetch(ctx.webServer.getOrigin() + '/mcp-manager/api/ping')).ok);
-    const api = async (method, path, body) => {
-      const response = await fetch(ctx.webServer.getOrigin() + '/mcp-manager/api' + path, {
-        method, headers: { 'Content-Type': 'application/json' }, ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      });
-      const value = await response.json();
-      assert.ok(response.ok, JSON.stringify(value));
-      return value;
-    };
+    const api = await sessionApi(ctx, scratch);
     const servers = [];
     for (const type of ['http', 'sse', 'stdio']) {
       let body = { name: 'long_' + type, timeout: 65000 };
@@ -51,8 +36,10 @@ async function verify(ctx) {
     writeFileSync(join(workspace, '.dsh/dshmm/mcp.json'), JSON.stringify({ mcpServers: { local: { url: servers[0].body.url, authMode: 'none', timeout: 2000 } } }));
     owned = await ctx.agents.create({ sessionId: 'timeout-isolated', meta: { cwd: workspace } });
     const agent = owned.agent;
-    const execute = (name, args) => ctx.tools.execute({ agent, name, arguments: args, callId: 'timeout-' + ++sequence, signal: new AbortController().signal });
-    await until(() => agent.ctx.tools.schemas(agent).some(tool => tool.name === 'mcp__local__wait'));
+    const execute = (name, args) => callTool(ctx, agent, name, args, 'timeout-' + ++sequence);
+    // The v0.18.0 trust gate keeps a declared entry untrusted until approved.
+    await trustWorkspace(api, workspace);
+    await until(() => visibleTools(ctx.tools, agent).some(tool => tool.name === 'mcp__local__wait'), 'the workspace tool did not register');
     assert.equal((await execute('mcp__local__wait', { delayMs: 1300 })).isError, false);
     const wsView = (await api('GET', '/workspaces')).workspaces.find(ws => ws.path === workspace).servers[0];
     await api('PUT', '/workspaces/servers', { path: workspace, oldName: 'local', name: 'local', url: servers[0].body.url, authMode: 'none', timeout: 1000 });
@@ -63,7 +50,9 @@ async function verify(ctx) {
     assert.ok(wsView.id);
     contract.push({ case: 'workspace-edit', timeout: 1000, error: short.error.message });
 
-    const runs = servers.map(({ type, body, server }) => (async () => {
+    // Direct calls run with the broker off: on DSH 0.2.2+ a native session may
+    // not call a direct MCP tool while on-demand tools own discovery.
+    await Promise.all(servers.map(({ type, body, server }) => (async () => {
       const name = `mcp__${body.name}__wait`;
       const started = Date.now();
       const reply = await execute(name, { delayMs: 61000 });
@@ -72,19 +61,18 @@ async function verify(ctx) {
       assert.ok(Date.now() - started >= 60000);
       metrics.push({ case: type, elapsedMs: Date.now() - started });
       contract.push({ case: type, timeout: server.timeout, text: reply.value.text });
-    })());
+    })()));
     // The parent broker must also survive the old 60s transport budget.
     await api('POST', '/settings/on-demand', { enabled: true });
     await ctx.systemPrompt.assemble({ agent, scope: agent });
-    runs.push((async () => {
+    {
       const started = Date.now();
       const reply = await execute('mcp_execute_tool', { name: 'mcp__long_http__wait', arguments: { delayMs: 61000 } });
       assert.equal(reply.isError, false, JSON.stringify(reply));
       assert.match(JSON.stringify(reply.content), /finished/);
       metrics.push({ case: 'broker', elapsedMs: Date.now() - started });
       contract.push({ case: 'broker', text: 'finished' });
-    })());
-    await Promise.all(runs);
+    }
     await api('POST', '/settings/on-demand', { enabled: false });
     for (const { type, body, server } of servers) {
       await api('PUT', `/servers/${server.id}`, { ...body, timeout: '' });
@@ -98,9 +86,9 @@ async function verify(ctx) {
     }
     contract.sort((a, b) => a.case.localeCompare(b.case));
     assert.deepEqual(contract, __EXPECTED__);
-    writeFileSync(join(scratch, 'result.json'), JSON.stringify({ ok: true, dsh: __VERSION__, node: process.version, contract, metrics }));
+    writeFileSync(__RESULT__, JSON.stringify({ ok: true, dsh: __VERSION__, node: process.version, contract, metrics }));
   } catch (error) {
-    writeFileSync(join(scratch, 'result.json'), JSON.stringify({ ok: false, error: error.stack }));
+    writeFileSync(__RESULT__, JSON.stringify({ ok: false, error: error.stack }));
   } finally {
     await owned?.dispose();
     for (const remote of remotes) await remote.close();
