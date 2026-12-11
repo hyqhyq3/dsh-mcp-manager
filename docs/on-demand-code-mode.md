@@ -81,8 +81,10 @@ does not establish that contract.
 Tracking: upstream Discussion
 [#10485](https://github.com/deepseek-ai/deepseek-harness/discussions/10485)
 ("PTC/code 模式：工具面裁剪 seam + 程序内子调用记账入口", Ideas category, opened
-2026-10-21 by the reporter of issue #18, still open with no maintainer reply as of
-2026-10-23) requests exactly this seam — a tool-surface trim plus an in-program
+2026-10-21 by the reporter of issue #18, no maintainer reply as of
+2026-12-11; `dsh-tool-executor-ptc` `0.2.2-rc.5` and `0.2.3-alpha.2` still
+render every tool into the SDK. Issue #18 was closed as not planned on
+2026-12-11 for that reason; reopen it if the seam lands) requests exactly this seam — a tool-surface trim plus an in-program
 sub-call accounting entry. It is a discussion rather than an issue because
 `deepseek-ai/deepseek-harness` has Issues disabled; Discussions is the only
 upstream surface. Related discussions found by search: #9670, #9385, #10648,
