@@ -61,11 +61,35 @@ All runs on macOS arm64, Node 26.8.2, with scratch `HOME`, `USERPROFILE` and
   gained four cases: the broker catalog and dispatch over a `getAll` registry,
   the guard on a `run_code` root, and the two helpers on both contracts.
 - `node --check` on both lib files and the fixture.
+- Official-CLI install, once per host (`dsh plugin --profile web add
+  dsh-mcp-manager-0.18.2.tgz` from `npm pack --ignore-scripts`, 7 files). The
+  installed manifest reads 0.18.2 and both installed `lib` files are
+  byte-identical to the release source, on `0.2.3-alpha.4` and on
+  `0.2.2-rc.5`.
+- Each profile then booted `web` on its own port. On 0.2.3-alpha.4 an
+  unauthenticated `GET /mcp-manager/api/ping` answered 401, and after the
+  launcher token was exchanged for a session cookie `ping` answered
+  `{"ok":true,"version":4,"stdio":true,"workspace":true,"onDemandTools":true}`,
+  `GET /servers` `{"servers":[]}` and `GET /settings`
+  `{"onDemandToolInjection":false}`. On 0.2.2-rc.5 the boot reached the web
+  URL with no warning; its API was not probed in this release (v0.18.1
+  recorded `verify-deferral` there, and this release repeats it below).
+- With these two checks, `dsh.compatibility.dshReleases` gains
+  `0.2.3-alpha.4`, and both READMEs list it.
 
 ## Limits
 
 - One DSH 0.2.3 build was exercised, `0.2.3-alpha.4` (npm `alpha` tag). Other
   0.2.3 alphas and the eventual 0.2.3 release candidates are untested.
+- **Boot warning on 0.2.3-alpha.4 with this plugin installed, not understood.**
+  The host prints `warning: 1 entry did not activate` and
+  `mcp-account (@deepseek-ai/dsh-mcp-account): pending (waiting for service:
+  mcpManager)`. Observed matrix: present with the plugin on 0.2.3-alpha.4;
+  absent on a bare 0.2.3-alpha.4 profile; absent with the plugin on
+  0.2.2-rc.5. `dsh-mcp-account` is new in 0.2.3 and injects a service named
+  `mcpManager` (`list`, `startAuthorization`, `signOut`, `restart`,
+  `cancelAuthorization`). The boot still completed and every probe above
+  passed. The cause was not traced and nothing was changed for it.
 - Only the deferral verifier runs on 0.2.3. `verify-broker`, `verify-oauth`,
   `verify-timeout` and `verify-real` pin older hosts and were not ported.
 - The statement-program path is exercised only as far as one direct MCP call.
