@@ -255,6 +255,14 @@ dictionary parity test covers the new strings. A live browser click-through and
 Windows remain unverified; see [v0.16.0 verification](docs/release-v0.16.0.md).
 This does not expand the DSH compatibility matrix.
 
+For v0.18.2, the on-demand broker works on DSH 0.2.3, whose tool registry
+replaced `schemas()` and `selectExecutor()` with a per-scope root read through
+`getAll()`. Before it, every broker call failed on 0.2.3 with `ctx.tools.schemas
+is not a function`. `test/on-demand-deferral.test.js` covers the catalog, the
+dispatch and the code-presentation probe on both registry contracts, and
+`node scripts/verify-deferral-dsh.mjs` passed on DSH `0.2.3-alpha.4` and
+`0.2.2-rc.5`. Evidence and boundaries: [v0.18.2 verification](docs/release-v0.18.2.md).
+
 For v0.18.1, `test/admin-auth-fence.test.js` covers the admin gate on DSH 0.2.3:
 requests are admitted through the `connection.admit` scope injected once at
 startup, a non-owner peer gets 403, malformed or async `admit()` results fail

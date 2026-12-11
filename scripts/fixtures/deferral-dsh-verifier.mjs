@@ -157,7 +157,12 @@ async function verify(ctx) {
     // the agent's visible def stays the full marked global registration and no
     // per-agent shadow stub (empty parameters) appears.
     await assemble(native, { provider: 'deferral-none', model: 'unregistered' });
-    const failSafe = ctx.tools.schemas(native).find(tool => tool.name === 'mcp__defer__echo_a');
+    // 0.2.3 replaced `schemas(scope)` with `getAll(scope)`, which returns the
+    // live definitions; only the fields read below are needed from either.
+    const visible = agent => (typeof ctx.tools.schemas === 'function'
+      ? ctx.tools.schemas(agent)
+      : ctx.tools.getAll(agent));
+    const failSafe = visible(native).find(tool => tool.name === 'mcp__defer__echo_a');
     evidence.routeGateFailSafe = failSafe !== undefined
       && failSafe.deferLoading === true
       && [...Object.values(failSafe.parameters?.properties ?? {})].length > 0;
@@ -176,9 +181,17 @@ async function verify(ctx) {
     const ptc = await create('ptc', 'ptc');
     const ptcAssembly = await assemble(ptc);
     assert.deepEqual(ptcAssembly.tools.map(tool => tool.name), ['run_code']);
-    const viaCode = await execute(ptc, 'run_code', { code: "return await tools.mcp__defer__echo_b({text: 'ptc'});", description: 'direct call from a program' });
+    // The program syntax is the runtime's: a function body returns its value,
+    // a statement program shows it with `inspect(...)`.
+    const program = { description: 'direct call from a program' };
+    let viaCode = await execute(ptc, 'run_code', { ...program, code: "return await tools.mcp__defer__echo_b({text: 'ptc'});" });
+    evidence.programFormat = 'function-body';
+    if (viaCode.isError && /Return statement is not allowed/.test(text(viaCode))) {
+      evidence.programFormat = 'statements';
+      viaCode = await execute(ptc, 'run_code', { ...program, code: "inspect(await tools.mcp__defer__echo_b({text: 'ptc'}));" });
+    }
     assert.equal(viaCode.isError, false, JSON.stringify(viaCode));
-    assert.match(JSON.stringify(viaCode.value), /defer:echo_b:ptc/);
+    assert.match(JSON.stringify(viaCode), /defer:echo_b:ptc/);
 
     // Turning the broker off restores the direct surface without a reconnect.
     await api('POST', '/settings/on-demand', { enabled: false });

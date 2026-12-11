@@ -224,6 +224,13 @@ v0.15.1 的 `test/on-demand-deferral.test.js` 复现 DSH 0.2.2 的破坏（提�
 的 harness 未复测。证据与边界见 [v0.15.1 验证记录](docs/release-v0.15.1.md)。
 本次只在兼容性声明中新增已实测的两个条目。
 
+v0.18.2 让按需 broker 在 DSH 0.2.3 上可用。0.2.3 的工具注册表把 `schemas()` 和
+`selectExecutor()` 换成了按作用域选择、通过 `getAll()` 读取的根注册表。在此之前，
+0.2.3 上每次 broker 调用都会以 `ctx.tools.schemas is not a function` 失败。
+`test/on-demand-deferral.test.js` 在两种注册表契约下覆盖目录读取、分发和 code 呈现检测；
+`node scripts/verify-deferral-dsh.mjs` 在 DSH `0.2.3-alpha.4` 和 `0.2.2-rc.5` 上均通过。
+证据与边界见 [v0.18.2 验证记录](docs/release-v0.18.2.md)。
+
 v0.18.1 的 `test/admin-auth-fence.test.js` 覆盖 DSH 0.2.3 上的管理接口准入：
 请求通过启动时注入一次的 `connection.admit` 作用域放行，非 owner 的 peer 得到 403，
 格式错误或异步的 `admit()` 结果以 503 失败关闭，待处理的 OAuth 回调先于路由准入被处理，

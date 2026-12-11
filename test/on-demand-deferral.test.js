@@ -18,8 +18,10 @@ after(() => rmSync(scratch, { recursive: true, force: true }));
  * Mount the plugin over a stub registry that records definitions, guards and
  * hooks. `selectExecutor` reports a code/PTC presentation only for `codeAgent`,
  * mirroring the executor interface the real harness exposes.
+ * `contract` selects the registry contract: `schemas` (DSH <= 0.2.2) or
+ * `getAll` (DSH 0.2.3, which also dropped `selectExecutor`).
  */
-function mount(t, initialState, seed = [], executeShape = 'batch') {
+function mount(t, initialState, seed = [], executeShape = 'batch', contract = 'schemas') {
   writeFileSync(statePath, JSON.stringify(initialState));
   const tools = new Map(seed.map(definition => [definition.name, definition]));
   const dispatched = [];
@@ -30,18 +32,24 @@ function mount(t, initialState, seed = [], executeShape = 'batch') {
   const effect = fn => { const dispose = fn(); if (typeof dispose === 'function') cleanup.push(dispose); return () => {}; };
   let handler;
   const webServer = { register: route => { handler = route.handler; return () => {}; } };
+  // A 0.2.3 PTC root lists only its program transport for the agent.
+  const runCode = { name: 'run_code', description: 'run a program', parameters: { type: 'object', properties: { code: { type: 'string' } } } };
   const registry = {
     register: definition => { tools.set(definition.name, definition); return () => tools.delete(definition.name); },
     guard: guard => { guards.push(guard); return () => {}; },
     restrict: () => () => {},
     get: name => name === 'connection' ? { requestRejection: () => undefined } : tools.get(name),
-    schemas: () => [...tools.values()].map(({ name, description, parameters, deferLoading }) => ({
-      name,
-      description,
-      parameters,
-      ...deferLoading === true ? { deferLoading } : {},
-    })),
-    selectExecutor: agent => (agent === codeAgent ? { sections: [{ name: 'tools:sdk' }] } : { describe: () => ({ schemas: [] }) }),
+    ...(contract === 'schemas' ? {
+      schemas: () => [...tools.values()].map(({ name, description, parameters, deferLoading }) => ({
+        name,
+        description,
+        parameters,
+        ...deferLoading === true ? { deferLoading } : {},
+      })),
+      selectExecutor: agent => (agent === codeAgent ? { sections: [{ name: 'tools:sdk' }] } : { describe: () => ({ schemas: [] }) }),
+    } : {
+      getAll: agent => (agent === codeAgent ? [runCode] : [...tools.values()]),
+    }),
     // DSH 0.2.2 answers one settled batch; the flat fields are the older contract.
     execute: async input => {
       dispatched.push(input);
@@ -188,4 +196,58 @@ it('admits the in-flight nested dispatch and denies direct calls again afterward
   registry.execute = async () => { throw new Error('registry exploded'); };
   await assert.rejects(definition.execute({ name: 'mcp__fixture__echo', arguments: { text: 'hi' } }, exec), /registry exploded/);
   assert.match(guard({ name: 'mcp__fixture__echo', agent }), /hidden while on-demand MCP tools are enabled/);
+});
+
+const echoDefinition = {
+  name: 'mcp__fixture__echo',
+  description: 'Echo [fixture MCP]',
+  parameters: { type: 'object', properties: { text: { type: 'string' } } },
+  output: { schema: { type: 'object' }, render: () => [] },
+  execute: async () => ({ text: 'echo', content: [], isError: false }),
+};
+
+it('serves the broker catalog and dispatch on the 0.2.3 getAll registry', async t => {
+  const { tools, dispatched } = mount(t, { servers: [], onDemandToolInjection: true }, [echoDefinition], 'batch', 'getAll');
+  const agent = { id: 'native' };
+  const exec = { agent, token: Symbol('broker'), callId: 'outer', rootCallId: 'root', signal: new AbortController().signal };
+
+  const found = await tools.get('mcp_search_tools').execute({ query: 'echo' }, exec);
+  assert.deepEqual(found.matches.map(match => match.name), ['mcp__fixture__echo']);
+  const described = await tools.get('mcp_describe_tool').execute({ name: 'mcp__fixture__echo' }, exec);
+  assert.equal(described.inputSchema.properties.text.type, 'string');
+  await tools.get('mcp_execute_tool').execute({ name: 'mcp__fixture__echo', arguments: { text: 'hi' } }, exec);
+  assert.equal(dispatched[0].calls[0].name, 'mcp__fixture__echo');
+});
+
+it('reads a code presentation from a 0.2.3 root that lists run_code', t => {
+  const { guards, codeAgent } = mount(t, { servers: [], onDemandToolInjection: true }, [echoDefinition], 'batch', 'getAll');
+  assert.match(guards[0]({ name: 'mcp__fixture__echo', agent: { id: 'native' } }), /use mcp_execute_tool/);
+  assert.equal(guards[0]({ name: 'mcp__fixture__echo', agent: codeAgent }), undefined);
+});
+
+it('visibleToolSchemas projects the same fields from either registry contract', () => {
+  const definition = { name: 'mcp__a__b', description: 'd', parameters: { type: 'object' }, deferLoading: true, execute() {} };
+  // The host's `schemas()` already projects; a stub that returned the raw
+  // definition would not be the <= 0.2.2 contract.
+  const projected = { name: definition.name, description: definition.description, parameters: definition.parameters, deferLoading: true };
+  const legacy = { schemas: agent => [projected] };
+  const modern = { getAll: agent => [definition] };
+  assert.deepEqual(mod.visibleToolSchemas(legacy, 'agent'), [{ name: 'mcp__a__b', description: 'd', parameters: { type: 'object' }, deferLoading: true }]);
+  assert.deepEqual(mod.visibleToolSchemas(modern, 'agent'), mod.visibleToolSchemas(legacy, 'agent'));
+  assert.equal('execute' in mod.visibleToolSchemas(modern, 'agent')[0], false);
+  assert.deepEqual(mod.visibleToolSchemas({ getAll: () => [{ name: 'plain', parameters: {} }] }, 'agent'), [{ name: 'plain', description: undefined, parameters: {} }]);
+  assert.deepEqual(mod.visibleToolSchemas({}, 'agent'), [], 'a registry with neither call yields no catalog');
+});
+
+it('isCodePresentation follows the executor on <= 0.2.2 and the run_code root on 0.2.3', () => {
+  const code = { id: 'code' };
+  const native = { id: 'native' };
+  const legacy = { selectExecutor: agent => (agent === code ? { sections: [{}] } : { sections: [] }) };
+  assert.equal(mod.isCodePresentation(legacy, code), true);
+  assert.equal(mod.isCodePresentation(legacy, native), false);
+  const modern = { getAll: agent => (agent === code ? [{ name: 'run_code' }] : [{ name: 'read_file' }]) };
+  assert.equal(mod.isCodePresentation(modern, code), true);
+  assert.equal(mod.isCodePresentation(modern, native), false);
+  assert.equal(mod.isCodePresentation({ getAll() { throw new Error('root unloaded'); } }, code), false);
+  assert.equal(mod.isCodePresentation({ selectExecutor() { throw new Error('no executor'); } }, code), false);
 });
