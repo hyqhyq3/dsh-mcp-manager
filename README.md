@@ -261,6 +261,8 @@ dictionary parity test covers the new strings. A live browser click-through and
 Windows remain unverified; see [v0.16.0 verification](docs/release-v0.16.0.md).
 This does not expand the DSH compatibility matrix.
 
+For v0.18.4, an IdP error redirect that arrives without a `state` (some providers drop it when the user denies consent) gets the failure page instead of a bare 401. It changes no server state and exchanges nothing, and the error code it shows is limited to plain text. The same release makes every real-harness verifier run on DSH `0.2.1-rc.2`, `0.2.2-rc.5` and `0.2.3-alpha.4`, in CI on Linux: `verify-broker`, `verify-deferral`, `verify-oauth`, `verify-real`, `verify-transport-redaction` and `verify-timeout`. `verify-oauth` on 0.2.3-alpha.4 covers a full round trip against a local stub issuer: registration, PKCE, the callback exchange and a manual-client refresh. Evidence and boundaries: [v0.18.4 verification](docs/release-v0.18.4.md).
+
 For v0.18.2, the on-demand broker works on DSH 0.2.3, whose tool registry
 replaced `schemas()` and `selectExecutor()` with a per-scope root read through
 `getAll()`. Before it, every broker call failed on 0.2.3 with `ctx.tools.schemas

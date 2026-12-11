@@ -443,3 +443,42 @@ it('0.2.3: webserver/request intercepts admitted OAuth callbacks across cross-si
   assert.match(callback.text, /Authorized/, callback.text);
   assert.equal(stub.forms.length, 1);
 });
+
+it('an IdP error redirect that lost its state gets the failure page and changes nothing', async (t) => {
+  const stub = await startStub();
+  const { handler } = makeCtx({ fence: denyUnless(SESSION_COOKIE) });
+  const created = await request(handler, 'POST', '/mcp-manager/api/servers', { name: 'fence-no-state', type: 'http', url: stub.mcpUrl }, { cookie: SESSION_COOKIE });
+  const id = created.json.server.id;
+  t.after(async () => {
+    await request(handler, 'DELETE', `/mcp-manager/api/servers/${id}`, undefined, { cookie: SESSION_COOKIE });
+    await stub.close();
+  });
+  const auth = await request(handler, 'POST', `/mcp-manager/api/servers/${id}/auth`, undefined, { cookie: SESSION_COOKIE });
+  assert.equal(auth.code, 200, auth.text);
+
+  const page = await request(handler, 'GET', `/mcp-manager/callback/${id}?error=access_denied`);
+  assert.equal(page.code, 200, page.text);
+  assert.match(page.text, /Authorization failed/, page.text);
+  assert.match(page.text, /access_denied/, page.text);
+  assert.match(page.text, /Start again/, page.text);
+  const after = await request(handler, 'GET', '/mcp-manager/api/servers', undefined, { cookie: SESSION_COOKIE });
+  assert.equal(after.json.servers[0].status, 'authorizing', 'a stateless error redirect must not touch server state');
+  assert.equal(stub.forms.length, 0, 'no code may be exchanged');
+
+  const unknown = await request(handler, 'GET', '/mcp-manager/callback/nonexistent?error=server_error');
+  assert.equal(unknown.code, 200, unknown.text);
+  assert.match(unknown.text, /No MCP server config/, unknown.text);
+
+  // The page is served without a session, so it reflects printable ASCII only
+  // and a `state` that does not match is still forgery.
+  for (const [method, path] of [
+    ['GET', `/mcp-manager/callback/${id}?error=%3Cscript%3Ealert(1)%3C%2Fscript%3E`],
+    ['GET', `/mcp-manager/callback/${id}?error=access_denied&state=forged`],
+    ['GET', `/mcp-manager/callback/${id}?error=`],
+    ['POST', `/mcp-manager/callback/${id}?error=access_denied`],
+    ['GET', `/mcp-manager/api/ping?error=access_denied`],
+  ]) {
+    const out = await request(handler, method, path);
+    assert.equal(out.code, 401, `${method} ${path}: ${out.text}`);
+  }
+});

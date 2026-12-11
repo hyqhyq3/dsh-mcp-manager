@@ -230,6 +230,8 @@ v0.15.1 的 `test/on-demand-deferral.test.js` 复现 DSH 0.2.2 的破坏（提�
 的 harness 未复测。证据与边界见 [v0.15.1 验证记录](docs/release-v0.15.1.md)。
 本次只在兼容性声明中新增已实测的两个条目。
 
+v0.18.4 让不带 `state` 的 IdP 出错跳转（部分提供方在用户拒绝授权时会丢掉它）得到失败页面，而不是一个光秃秃的 401。它不改任何服务器状态，也不交换任何东西，显示的错误码限定为纯文本。同一版本让全部真实验证脚本都能在 DSH `0.2.1-rc.2`、`0.2.2-rc.5` 和 `0.2.3-alpha.4` 上运行，并由 CI 在 Linux 上执行：`verify-broker`、`verify-deferral`、`verify-oauth`、`verify-real`、`verify-transport-redaction` 和 `verify-timeout`。`verify-oauth` 在 0.2.3-alpha.4 上覆盖了对本地 stub 授权服务器的完整往返：注册、PKCE、回调交换和手动客户端的刷新。证据与边界见 [v0.18.4 验证记录](docs/release-v0.18.4.md)。
+
 v0.18.2 让按需 broker 在 DSH 0.2.3 上可用。0.2.3 的工具注册表把 `schemas()` 和
 `selectExecutor()` 换成了按作用域选择、通过 `getAll()` 读取的根注册表。在此之前，
 0.2.3 上每次 broker 调用都会以 `ctx.tools.schemas is not a function` 失败。
