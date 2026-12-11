@@ -72,8 +72,13 @@ credentials and no model request.
 
 ## Limits
 
-- CI ran on GitHub only after this commit was pushed. The Linux pass is
-  recorded by the workflow run on the release commit, not in this file.
+- CI on the release commit, Linux (GitHub Actions):
+  https://github.com/hyqhyq3/dsh-mcp-manager/actions/runs/48760683310 passed in
+  full: `npm test` on Node 22 and on Node 24, and all six verifiers on each of
+  `0.2.1-rc.2`, `0.2.2-rc.5` and `0.2.3-alpha.4`. This is the first Linux run
+  of the verifiers and of the fenced admin API. The Windows stdio workflow
+  passed on the same commit
+  (https://github.com/hyqhyq3/dsh-mcp-manager/actions/runs/48760683192).
 - The browser check covered one host, `0.2.3-alpha.4`, and one flow through the
   built-in manager: add a no-auth HTTP server. OAuth through a built-in
   connector was not exercised.
