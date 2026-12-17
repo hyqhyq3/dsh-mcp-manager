@@ -263,6 +263,8 @@ This does not expand the DSH compatibility matrix.
 
 For v0.18.4, an IdP error redirect that arrives without a `state` (some providers drop it when the user denies consent) gets the failure page instead of a bare 401. It changes no server state and exchanges nothing, and the error code it shows is limited to plain text. The same release makes every real-harness verifier run on DSH `0.2.1-rc.2`, `0.2.2-rc.5` and `0.2.3-alpha.4`, in CI on Linux: `verify-broker`, `verify-deferral`, `verify-oauth`, `verify-real`, `verify-transport-redaction` and `verify-timeout`. `verify-oauth` on 0.2.3-alpha.4 covers a full round trip against a local stub issuer: registration, PKCE, the callback exchange and a manual-client refresh. Evidence and boundaries: [v0.18.4 verification](docs/release-v0.18.4.md).
 
+For v0.18.5, a stdio server that exits while the plugin is still writing to its stdin no longer crashes the DSH host. `child.stdin` now has an `error` listener and `send()` refuses to write to a pipe that is closed or destroyed; the failure is recorded as a `stdio-write` attempt and fails pending requests instead of surfacing as an uncaught `EPIPE`. `test/stdio-stdin-epipe.test.js` reproduces the `initialize` → closed-pipe sequence (red on the v0.18.4 code). Evidence and boundaries: [v0.18.5 verification](docs/release-v0.18.5.md).
+
 For v0.18.2, the on-demand broker works on DSH 0.2.3, whose tool registry
 replaced `schemas()` and `selectExecutor()` with a per-scope root read through
 `getAll()`. Before it, every broker call failed on 0.2.3 with `ctx.tools.schemas
