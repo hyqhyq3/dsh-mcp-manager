@@ -62,10 +62,10 @@ npx -p @deepseek-ai/dsh dsh plugin --profile web add github:hyqhyq3/dsh-mcp-mana
 
 1. 打开 DSH Web UI 的 **设置 → MCP**。
 2. **＋ 添加 MCP 服务器**（之后可用 **编辑** 修改）：
-   - **作用域 Scope**：`user` = 全局服务器（所有工作区可用）；`workspace` = 绑定到某个工作区（配置写入该工作区的 `.dsh/dshmm/mcp.json`），从第二个下拉框选择工作区。
-   - **HTTP**：名称（决定 `mcp__<name>__*` 前缀）、URL、认证方式（OAuth、静态 token 或无鉴权）、可选标头（`headers` 直接值、`headerEnv` 值取自环境变量）。OAuth 模式下还可预注册客户端：**Client ID**、**Client Secret 环境变量名**、**Scopes**（均为可选；Scopes 留空则使用服务器公布的 scope）。**Client 名称**决定动态注册使用的 `client_name`（默认 `dsh-mcp-manager-<名称>`）——提供方只注册指定名称时需要填写。
+   - **作用域**和**类型**都是分段按钮。作用域选 **全局**（所有工作区）或 **工作区**（绑定到一个工作区，配置写入该工作区的 `.dsh/dshmm/mcp.json`，在下方出现的下拉框中选择工作区）；类型选 **HTTP（远程）** 或 **stdio（本地进程）**，下方字段随选择切换。带 `*` 的字段（名称、URL 或命令）为必填。
+   - **HTTP**：名称（决定 `mcp__<name>__*` 前缀）、URL、认证方式（OAuth、静态 token 或无鉴权）。可选的请求头（`headers` 直接值、`headerEnv` 值取自环境变量）、**工具调用超时（毫秒）**以及 OAuth 预注册字段都收在 **高级设置** 里：**Client ID**、**Client Secret 环境变量名**、**Scopes**（均为可选；Scopes 留空则使用服务器公布的 scope）、**Client 名称**（决定动态注册使用的 `client_name`，默认 `dsh-mcp-manager-<名称>`——提供方只注册指定名称时需要填写）。高级设置里有值时该分组会自动展开。
    - **stdio**：名称、命令（如 `npx`）、参数（逐行填写）、环境变量（键/值逐行）、可选工作目录。
-3. OAuth 服务器：点 **去认证** → 浏览器打开登录页 → 同意授权后跳回，工具立即注册。若授权服务器公布了 `registration_endpoint`，插件会自行注册（RFC 7591），Client ID 可以留空；若没有——GitHub 的 `https://github.com/login/oauth` 就是常见情况——请在提供方注册一个 OAuth App，填入其 **Client ID**（若是机密客户端，再填**存放 secret 的环境变量名**），把 **Scopes** 设成 MCP 端点需要的范围（如 `repo read:org`），并在提供方处把 `http://127.0.0.1:<port>/mcp-manager/callback/<id>` 加进重定向白名单。不填 Client ID 时，失败会给出解释而不是一句 `HTTP 404`，**日志**面板会列出所有试过的 URL。
+3. 新建服务器保存后会停留在确认面板，而不是直接跳回列表：面板展示实时状态（以及连接错误），OAuth 服务器会给出主按钮 **去认证** 与 **完成**。面板会持续轮询，在浏览器里同意授权后状态变为已连接；点 **完成** 返回列表。编辑已有服务器则直接返回列表。OAuth 服务器：点 **去认证** → 浏览器打开登录页 → 同意授权后跳回，工具立即注册。若授权服务器公布了 `registration_endpoint`，插件会自行注册（RFC 7591），Client ID 可以留空；若没有——GitHub 的 `https://github.com/login/oauth` 就是常见情况——请在提供方注册一个 OAuth App，填入其 **Client ID**（若是机密客户端，再填**存放 secret 的环境变量名**），把 **Scopes** 设成 MCP 端点需要的范围（如 `repo read:org`），并在提供方处把 `http://127.0.0.1:<port>/mcp-manager/callback/<id>` 加进重定向白名单。不填 Client ID 时，失败会给出解释而不是一句 `HTTP 404`，**日志**面板会列出所有试过的 URL。
 4. 静态 token 服务器：填写**存放 token 的环境变量名**（如 `MCP_BEARER_TOKEN`）——token 本身不写入磁盘；stdio 服务器保存后立即拉起本地进程并连接。
 5. 无鉴权服务器：选择 **无鉴权（服务器无需认证）**——插件不发送 `Authorization` 头，保存后直接连接；适用于不做认证的端点（例如本机 `http://127.0.0.1:9316/mcp`）。
 6. 可选：打开页面顶部的**按需 MCP 工具调用**。该开关对整个 profile 生效，重启后保持，并在现有会话的下一次请求开始生效。
@@ -75,7 +75,8 @@ npx -p @deepseek-ai/dsh dsh plugin --profile web add github:hyqhyq3/dsh-mcp-mana
 ### 工具调用超时
 
 从 v0.14.0 起，新增和编辑表单提供可选的**工具调用超时（毫秒）**，同时支持
-HTTP、stdio，以及用户和工作区作用域。例如，`600000` 允许仿真工具运行十分钟。
+HTTP、stdio，以及用户和工作区作用域；从 v0.18.6 起该字段位于**高级设置**中，
+与 OAuth 预注册字段、HTTP 请求头放在一起。例如，`600000` 允许仿真工具运行十分钟。
 清空输入框后恢复继承默认值。也可以在 `<workspace>/.dsh/dshmm/mcp.json` 中配置：
 
 ```json
@@ -233,6 +234,8 @@ v0.15.1 的 `test/on-demand-deferral.test.js` 复现 DSH 0.2.2 的破坏（提�
 v0.18.4 让不带 `state` 的 IdP 出错跳转（部分提供方在用户拒绝授权时会丢掉它）得到失败页面，而不是一个光秃秃的 401。它不改任何服务器状态，也不交换任何东西，显示的错误码限定为纯文本。同一版本让全部真实验证脚本都能在 DSH `0.2.1-rc.2`、`0.2.2-rc.5` 和 `0.2.3-alpha.4` 上运行，并由 CI 在 Linux 上执行：`verify-broker`、`verify-deferral`、`verify-oauth`、`verify-real`、`verify-transport-redaction` 和 `verify-timeout`。`verify-oauth` 在 0.2.3-alpha.4 上覆盖了对本地 stub 授权服务器的完整往返：注册、PKCE、回调交换和手动客户端的刷新。证据与边界见 [v0.18.4 验证记录](docs/release-v0.18.4.md)。
 
 v0.18.5 让 stdio 服务器在插件仍在写 stdin 时退出不再让 DSH 宿主进程崩溃。`child.stdin` 现在有 `error` 监听，`send()` 也不会再写已关闭或已销毁的管道；失败会记为一次 `stdio-write` 尝试并使挂起的请求失败，而不是变成未捕获的 `EPIPE`。`test/stdio-stdin-epipe.test.js` 复现了 `initialize` → 管道关闭的序列（在 v0.18.4 的代码上先红）。证据与边界见 [v0.18.5 验证记录](docs/release-v0.18.5.md)。
+
+v0.18.6 重整了新增/编辑 MCP 服务器的表单：作用域和类型改为分段按钮，整体改为单列布局，可选字段（OAuth 预注册、工具调用超时、请求头与环境变量请求头）收进**高级设置**，其中已有值时自动展开。必填字段有标记；新建服务器保存后会先显示确认面板，展示实时状态，并为 OAuth 服务器把**去认证**作为主操作，而不是静默回到列表。`test/client-language.test.js` 覆盖这些状态（13 个测试）；验证与边界见 [v0.18.6 验证记录](docs/release-v0.18.6.md)。
 
 v0.18.2 让按需 broker 在 DSH 0.2.3 上可用。0.2.3 的工具注册表把 `schemas()` 和
 `selectExecutor()` 换成了按作用域选择、通过 `getAll()` 读取的根注册表。在此之前，

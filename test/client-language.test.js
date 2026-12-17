@@ -9,6 +9,7 @@ const source = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8'
 function mount(fetch, language = "en") {
   let dictionaries, spec, disposed = false;
   const effectLabels = [];
+  const windowCalls = [];
   const t = (key, values = {}) => (dictionaries[language]?.[key] ?? dictionaries.en[key] ?? key)
     .replace(/\{(\w+)\}/g, (match, name) => String(values[name] ?? match));
   let exported, Section;
@@ -24,7 +25,10 @@ function mount(fetch, language = "en") {
     useCallback: (callback) => callback,
   };
   runInNewContext(source, {
-    window: { __ModuleLoader__: { load: ({ factory }) => { exported = factory(() => react); } } },
+    window: {
+      __ModuleLoader__: { load: ({ factory }) => { exported = factory(() => react); } },
+      open: (...args) => { windowCalls.push(args); },
+    },
     fetch,
     setInterval: () => 1,
     clearInterval: () => {},
@@ -49,6 +53,7 @@ function mount(fetch, language = "en") {
     get dictionaries() { return dictionaries; },
     get spec() { return spec; },
     get inject() { return exported.inject; },
+    windowCalls,
     effectLabels,
     dispose() { dispose(); assert.equal(disposed, true); },
     setLocale(next) { language = next; },
@@ -125,7 +130,8 @@ it('renders English list, add form, and stdio fields using the same translator',
   tree = app.render(form.type, form.props);
   assert.match(text(tree), /Authentication method/);
   assert.match(text(tree), /Headers from environment variables/);
-  nodes(tree).find((node) => node.type === 'select' && node.props.value === 'http').props.onChange({ target: { value: 'stdio' } });
+  const typeOption = (t, value) => nodes(t).find((node) => node.type === 'button' && node.props.role === 'radio' && node.props['data-value'] === value);
+  typeOption(tree, 'stdio').props.onClick();
   tree = app.render(form.type, form.props);
   assert.match(text(tree), /Command \(executable\)/);
   assert.match(text(tree), /Environment variables/);
@@ -172,10 +178,10 @@ it('collects manual OAuth client credentials only while OAuth is selected', asyn
   assert.match(text(tree), /OAuth client name/);
   assert.match(text(tree), /Scopes \(optional/);
   const inputs = nodes(tree).filter((node) => node.type === 'input');
-  const clientIdInput = inputs.find((node) => node.props.placeholder === 'Ov23li…');
-  const secretInput = inputs.find((node) => node.props.placeholder === 'GITHUB_OAUTH_CLIENT_SECRET');
+  const clientIdInput = inputs.find((node) => node.props.placeholder === 'your-client-id');
+  const secretInput = inputs.find((node) => node.props.placeholder === 'MY_MCP_CLIENT_SECRET');
   const clientNameInput = inputs.find((node) => node.props.placeholder === 'dsh-mcp-manager-my-server');
-  const scopeInput = inputs.find((node) => node.props.placeholder === 'repo read:org');
+  const scopeInput = inputs.find((node) => node.props.placeholder === 'read:tools');
   assert.ok(clientIdInput && secretInput && clientNameInput && scopeInput, 'all four OAuth fields render');
   clientIdInput.props.onChange({ target: { value: 'my-client' } });
   secretInput.props.onChange({ target: { value: 'MY_SECRET_ENV' } });
@@ -368,4 +374,134 @@ it('offers a per-workspace enable switch for global and workspace-local servers'
   const bodies = calls.filter((call) => call.url.endsWith('/workspaces/server-state')).map((call) => JSON.parse(call.options.body));
   assert.ok(bodies.some((body) => body.name === 'github' && body.enabled === true));
   await new Promise((resolve) => setImmediate(resolve));
+});
+
+const renderAddForm = async (app) => {
+  let tree = app.render();
+  nodes(tree).find((node) => node.props['aria-label'] === 'Add MCP server').props.onClick();
+  tree = app.render();
+  const form = content(tree);
+  app.reset();
+  tree = app.render(form.type, form.props);
+  return { form, tree };
+};
+const radioOption = (tree, value) => nodes(tree).find((node) => node.type === 'button' && node.props.role === 'radio' && node.props['data-value'] === value);
+
+it('uses segmented scope/type controls and keeps advanced fields collapsed on a fresh form', async () => {
+  const app = mount(async () => response({}));
+  let { form, tree } = await renderAddForm(app);
+  const groups = nodes(tree).filter((node) => node.props.role === 'radiogroup');
+  assert.deepEqual(groups.map((node) => node.props['aria-label']), ['Scope', 'Type']);
+  assert.equal(radioOption(tree, 'user').props['aria-checked'], true);
+  assert.equal(radioOption(tree, 'http').props['aria-checked'], true);
+  assert.equal(nodes(tree).find((node) => node.props.className === 'mm_form').props.className, 'mm_form');
+  assert.equal(nodes(tree).find((node) => node.type === 'select' && node.props.value === 'user'), undefined, 'scope is not a select');
+
+  const details = nodes(tree).find((node) => node.type === 'details');
+  assert.ok(details, 'advanced settings render as a collapsed details group');
+  assert.equal(details.props.open, undefined, 'advanced settings start collapsed');
+  assert.match(text(details), /Advanced settings/);
+  assert.match(text(details), /Tool-call timeout/);
+  assert.match(text(details), /OAuth Client ID/);
+  assert.match(text(details), /Headers from environment variables/);
+  // The primary surface stays short: name, URL and auth mode, with the
+  // required fields marked and the required marker's title localized.
+  assert.equal(nodes(tree).filter((node) => node.props.className === 'mm_req').length, 2, 'name and URL are marked required');
+  assert.ok(nodes(tree).find((node) => node.props.className === 'mm_req').props.title === 'Required');
+
+  // Filling an advanced field opens the group so the value is not hidden.
+  nodes(details).find((node) => node.props.placeholder === 'your-client-id').props.onChange({ target: { value: 'my-client' } });
+  tree = app.render(form.type, form.props);
+  assert.equal(nodes(tree).find((node) => node.type === 'details').props.open, true);
+
+  // The workspace scope reveals the workspace select.
+  radioOption(tree, 'workspace').props.onClick();
+  tree = app.render(form.type, form.props);
+  assert.equal(radioOption(tree, 'workspace').props['aria-checked'], true);
+  assert.ok(nodes(tree).find((node) => node.type === 'select' && node.props.value === ''), 'workspace picker appears');
+
+  // stdio swaps the HTTP fields for command/arguments/environment.
+  radioOption(tree, 'stdio').props.onClick();
+  tree = app.render(form.type, form.props);
+  assert.match(text(tree), /Command \(executable\)/);
+  assert.doesNotMatch(text(tree), /Authentication method/);
+});
+
+it('offers a post-save panel that guides OAuth authorization and reports the connection state', async () => {
+  const calls = [];
+  const created = { id: 'srv-new', name: 'new-server', type: 'http', url: 'https://example.test/mcp', authMode: 'oauth', status: 'needs-auth', error: '', toolCount: 0, enabled: true };
+  const app = mount(async (url, options) => {
+    calls.push({ url, options });
+    if (url.endsWith('/servers') && options?.method === 'POST') return response({ server: created }, true, 201);
+    if (url.endsWith('/servers')) return response({ servers: [created] });
+    if (url.endsWith('/servers/srv-new/auth')) return response({ authorizeUrl: 'https://auth.example.test/authorize' });
+    if (url.endsWith('/workspaces')) return response({ workspaces: [] });
+    if (url.endsWith('/settings')) return response({ onDemandToolInjection: false });
+    return response({});
+  });
+  let { form, tree } = await renderAddForm(app);
+  nodes(tree).find((node) => node.props.placeholder === 'odin').props.onChange({ target: { value: 'new-server' } });
+  tree = app.render(form.type, form.props);
+  nodes(tree).find((node) => node.props.placeholder === 'https://mcp.example.com/mcp').props.onChange({ target: { value: 'https://example.test/mcp' } });
+  tree = app.render(form.type, form.props);
+  await nodes(tree).find((node) => node.type === 'button' && text(node) === 'Save').props.onClick();
+  await settle();
+  tree = app.render(form.type, form.props);
+  const panelNode = nodes(tree).find((node) => node.props?.saved);
+  assert.ok(panelNode, 'the form swaps to a saved panel instead of silently returning to the list');
+
+  app.reset();
+  let panel = app.render(panelNode.type, panelNode.props);
+  assert.match(text(panel), /Added MCP server “new-server”/);
+  assert.match(text(panel), /Authentication required/);
+  assert.match(text(panel), /Next: finish authorization/);
+  const auth = nodes(panel).find((node) => node.type === 'button' && text(node) === 'Authenticate');
+  assert.ok(auth, 'the primary next step is authorization');
+  assert.equal(auth.props.className, 'mm_btn primary');
+
+  await auth.props.onClick();
+  await settle();
+  const authCall = calls.find((call) => call.url.endsWith('/servers/srv-new/auth'));
+  assert.ok(authCall && authCall.options.method === 'POST');
+  assert.deepEqual(app.windowCalls.at(-1), ['https://auth.example.test/authorize', '_blank']);
+  panel = app.render(panelNode.type, panelNode.props);
+  assert.match(text(panel), /The authorization page opened in your browser/);
+});
+
+it('authenticates a saved workspace server through the workspace endpoint', async () => {
+  const calls = [];
+  const created = { id: 'ws-new', name: 'ws-server', type: 'http', url: 'https://example.test/ws', authMode: 'oauth', status: 'needs-auth', error: '', toolCount: 0, enabled: true };
+  const workspaces = [{ path: '/ws', servers: [created], exclude: [], disabled: [], error: '' }];
+  const app = mount(async (url, options) => {
+    calls.push({ url, options });
+    if (url.endsWith('/workspaces/servers') && options?.method === 'POST') return response({ workspaces });
+    if (url.endsWith('/workspaces')) return response({ workspaces });
+    if (url.endsWith('/workspaces/auth')) return response({ authorizeUrl: 'https://auth.example.test/workspace' });
+    if (url.endsWith('/servers')) return response({ servers: [] });
+    if (url.endsWith('/settings')) return response({ onDemandToolInjection: false });
+    return response({});
+  });
+  let { form, tree } = await renderAddForm(app);
+  radioOption(tree, 'workspace').props.onClick();
+  tree = app.render(form.type, form.props);
+  nodes(tree).find((node) => node.type === 'select' && node.props.value === '').props.onChange({ target: { value: '/ws' } });
+  tree = app.render(form.type, form.props);
+  nodes(tree).find((node) => node.props.placeholder === 'odin').props.onChange({ target: { value: 'ws-server' } });
+  tree = app.render(form.type, form.props);
+  nodes(tree).find((node) => node.props.placeholder === 'https://mcp.example.com/mcp').props.onChange({ target: { value: 'https://example.test/ws' } });
+  tree = app.render(form.type, form.props);
+  await nodes(tree).find((node) => node.type === 'button' && text(node) === 'Save').props.onClick();
+  await settle();
+  tree = app.render(form.type, form.props);
+  const panelNode = nodes(tree).find((node) => node.props?.saved);
+  assert.ok(panelNode, 'workspace save reaches the saved panel');
+  app.reset();
+  let panel = app.render(panelNode.type, panelNode.props);
+  const auth = nodes(panel).find((node) => node.type === 'button' && text(node) === 'Authenticate');
+  await auth.props.onClick();
+  await settle();
+  const authCall = calls.find((call) => call.url.endsWith('/workspaces/auth'));
+  assert.ok(authCall);
+  assert.deepEqual(JSON.parse(authCall.options.body), { path: '/ws', name: 'ws-server' });
+  assert.deepEqual(app.windowCalls.at(-1), ['https://auth.example.test/workspace', '_blank']);
 });
