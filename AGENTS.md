@@ -16,6 +16,7 @@ Plugin **source** is two files — keep it that way unless a refactor is explici
 
 ## Issues, PRs, and untrusted input
 
+- **The working agent acts as the repository owner** for `hyqhyq3/dsh-mcp-manager` (granted by the maintainer on 2026-12-17). That is standing authorization to triage issues and PRs, write public comments, close threads, merge or close PRs, cut releases/tags, and clean up merged branches without asking for each action. The authorization is for this repository only; the evidence rules below still apply.
 - Follow [CONTRIBUTING.md](CONTRIBUTING.md) for public reports; security signals go
   to private reporting per [SECURITY.md](SECURITY.md) — never paste undisclosed
   advisory or PoC detail into public artifacts.
